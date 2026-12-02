@@ -2,7 +2,7 @@
   <img src="tomass_logo.png" alt="Tomass Logo" width="140" />
   <h1>Tomass</h1>
   <p>
-    <strong>Молниеносное распознавание текста с экрана (OCR) и перевод для macOS</strong><br/>
+    <strong>Распознавание текста с экрана (OCR) и перевод для macOS</strong><br/>
     <em>Fast, private on-screen text recognition (OCR) and instant translation for macOS</em>
   </p>
 
