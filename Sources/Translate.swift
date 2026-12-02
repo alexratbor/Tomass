@@ -172,31 +172,91 @@ final class TranslatePopupController: NSObject, NSWindowDelegate {
     private let contentWidth: CGFloat = 380
     private var panel: TranslatePanel?
     private var original = ""
+    private var originalTextView: NSTextView?
+    private var originalScroll: NSScrollView?
+    private var origHeightConstraint: NSLayoutConstraint?
     private var textView: NSTextView?
+    private var translatedScroll: NSScrollView?
+    private var transHeightConstraint: NSLayoutConstraint?
+    private var loadingRow: NSStackView?
+    private var loadingSpinner: NSProgressIndicator?
     private var languagePopup: NSPopUpButton?
+    private var copyButton: NSButton?
     /// Точка-«якорь» верхнего левого угла окна (AppKit-координаты), чтобы при
     /// обновлении текста и смене языка окно не прыгало.
     private var anchorTopLeft = NSPoint.zero
     private var escMonitor: Any?
-    /// Отменяет устаревшие ответы перекладки, когда пользователь успел сменить язык
+    /// Отменяет устаревшие ответы перевода, когда пользователь закрыл окно или сменил язык
     private var retranslateToken = 0
+    private var onClose: (() -> Void)?
 
-    /// Показывает перевод у курсора. Если окно уже открыто — обновляет текст.
-    func show(original: String, translated: String) {
+    /// Мгновенно показывает окно с оригиналом и крутящимся индикатором перевода.
+    /// Возвращает токен, по которому затем вызывается `finishLoading` / `failLoading`.
+    @discardableResult
+    func showLoading(original: String, onClose: (() -> Void)? = nil) -> Int {
+        retranslateToken += 1
+        let token = retranslateToken
         self.original = original
+        self.onClose = onClose
         if panel == nil {
-            buildPanel(text: translated)
+            buildPanel(original: original, translated: nil)
         } else {
             if let idx = TranslateLanguages.list.firstIndex(where: { $0.code == Settings.translateTarget }) {
                 languagePopup?.selectItem(at: idx)
             }
-            updateText(translated)
+            applyState(original: original, translated: nil, loading: true)
         }
         installEscMonitor()
+        return token
     }
 
-    private func buildPanel(text: String) {
-        let visual = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: 200))
+    func finishLoading(token: Int, translated: String) {
+        guard token == retranslateToken, panel != nil else { return }
+        applyState(original: original, translated: translated, loading: false)
+    }
+
+    func failLoading(token: Int, message: String) {
+        guard token == retranslateToken, panel != nil else { return }
+        applyState(original: original, translated: message, loading: false)
+    }
+
+    /// Показывает оригинал и готовый перевод у курсора.
+    func show(original: String, translated: String, onClose: (() -> Void)? = nil) {
+        let token = showLoading(original: original, onClose: onClose)
+        finishLoading(token: token, translated: translated)
+    }
+
+    private func makeTextView(font: NSFont, color: NSColor) -> NSTextView {
+        let innerWidth = contentWidth - 24
+        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: innerWidth, height: 24))
+        tv.isEditable = false
+        tv.isSelectable = true // текст можно выделить мышью и скопировать вручную
+        tv.drawsBackground = false
+        tv.font = font
+        tv.textColor = color
+        tv.minSize = NSSize(width: 0, height: 0)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.containerSize = NSSize(width: innerWidth, height: CGFloat.greatestFiniteMagnitude)
+        tv.textContainer?.widthTracksTextView = true
+        tv.textContainer?.lineFragmentPadding = 0
+        return tv
+    }
+
+    private func makeScrollView(documentView: NSTextView) -> NSScrollView {
+        let scroll = NSScrollView(frame: .zero)
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = documentView
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.autohidesScrollers = true
+        return scroll
+    }
+
+    private func buildPanel(original: String, translated: String?) {
+        let visual = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: 140))
         visual.material = .hudWindow
         visual.blendingMode = .behindWindow
         visual.state = .active
@@ -204,17 +264,45 @@ final class TranslatePopupController: NSObject, NSWindowDelegate {
         visual.layer?.cornerRadius = 10
         visual.layer?.masksToBounds = true
 
-        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: contentWidth - 24, height: 100))
-        tv.isEditable = false
-        tv.isSelectable = true // текст можно выделить мышью и скопировать вручную
-        tv.drawsBackground = false
-        tv.font = NSFont.systemFont(ofSize: 14)
-        tv.textColor = .labelColor
-        tv.textContainer?.widthTracksTextView = true
-        tv.textContainer?.lineFragmentPadding = 0
-        textView = tv
+        let origTV = makeTextView(font: NSFont.systemFont(ofSize: 12), color: .secondaryLabelColor)
+        originalTextView = origTV
+        let origScroll = makeScrollView(documentView: origTV)
+        originalScroll = origScroll
+        let origHC = origScroll.heightAnchor.constraint(equalToConstant: 24)
+        origHC.isActive = true
+        origHeightConstraint = origHC
 
-        let langPopup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 170, height: 24), pullsDown: false)
+        let sep = NSBox()
+        sep.boxType = .separator
+        sep.translatesAutoresizingMaskIntoConstraints = false
+
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        loadingSpinner = spinner
+
+        let loadingLabel = NSTextField(labelWithString: "Translating…")
+        loadingLabel.font = NSFont.systemFont(ofSize: 13)
+        loadingLabel.textColor = .secondaryLabelColor
+
+        let lRow = NSStackView(views: [spinner, loadingLabel])
+        lRow.orientation = .horizontal
+        lRow.alignment = .centerY
+        lRow.spacing = 8
+        lRow.translatesAutoresizingMaskIntoConstraints = false
+        lRow.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        loadingRow = lRow
+
+        let tv = makeTextView(font: NSFont.systemFont(ofSize: 14), color: .labelColor)
+        textView = tv
+        let transScroll = makeScrollView(documentView: tv)
+        translatedScroll = transScroll
+        let transHC = transScroll.heightAnchor.constraint(equalToConstant: 28)
+        transHC.isActive = true
+        transHeightConstraint = transHC
+
+        let langPopup = NSPopUpButton(frame: .zero, pullsDown: false)
         for entry in TranslateLanguages.list {
             langPopup.addItem(withTitle: entry.name)
             langPopup.lastItem?.representedObject = entry.code
@@ -222,30 +310,47 @@ final class TranslatePopupController: NSObject, NSWindowDelegate {
         langPopup.selectItem(at: TranslateLanguages.list.firstIndex(where: { $0.code == Settings.translateTarget }) ?? 0)
         langPopup.target = self
         langPopup.action = #selector(languageChanged(_:))
+        langPopup.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         languagePopup = langPopup
 
-        let copyButton = NSButton(title: "Copy", target: self, action: #selector(copyTranslated(_:)))
-        copyButton.bezelStyle = .rounded
-        copyButton.controlSize = .small
+        let copyBtn = NSButton(title: "Copy", target: self, action: #selector(copyTranslated(_:)))
+        copyBtn.bezelStyle = .rounded
+        copyBtn.controlSize = .small
+        copyButton = copyBtn
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let hint = NSTextField(labelWithString: "Esc — close")
         hint.font = NSFont.systemFont(ofSize: 10.5)
         hint.textColor = .secondaryLabelColor
 
-        let footer = NSStackView(views: [langPopup, copyButton, hint])
+        let footer = NSStackView(views: [langPopup, copyBtn, spacer, hint])
         footer.orientation = .horizontal
+        footer.alignment = .centerY
         footer.spacing = 8
+        footer.translatesAutoresizingMaskIntoConstraints = false
+        footer.heightAnchor.constraint(equalToConstant: 26).isActive = true
 
-        let scroll = NSScrollView(frame: NSRect(x: 12, y: 40, width: contentWidth - 24, height: 100))
-        scroll.documentView = tv
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
-        scroll.autohidesScrollers = true
+        let mainStack = NSStackView(views: [origScroll, sep, lRow, transScroll, footer])
+        mainStack.orientation = .vertical
+        mainStack.alignment = .leading
+        mainStack.spacing = 8
+        mainStack.translatesAutoresizingMaskIntoConstraints = false
+        visual.addSubview(mainStack)
 
-        visual.addSubview(scroll)
-        visual.addSubview(footer)
+        NSLayoutConstraint.activate([
+            mainStack.topAnchor.constraint(equalTo: visual.topAnchor, constant: 12),
+            mainStack.leadingAnchor.constraint(equalTo: visual.leadingAnchor, constant: 12),
+            mainStack.trailingAnchor.constraint(equalTo: visual.trailingAnchor, constant: -12),
+            mainStack.bottomAnchor.constraint(equalTo: visual.bottomAnchor, constant: -10),
+            origScroll.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            sep.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            transScroll.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            footer.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+        ])
 
-        let panel = TranslatePanel(contentRect: NSRect(x: 0, y: 0, width: contentWidth, height: 200),
+        let panel = TranslatePanel(contentRect: NSRect(x: 0, y: 0, width: contentWidth, height: 140),
                                    styleMask: [.borderless, .nonactivatingPanel],
                                    backing: .buffered, defer: false)
         panel.level = .floating
@@ -259,35 +364,50 @@ final class TranslatePopupController: NSObject, NSWindowDelegate {
         panel.delegate = self
         panel.contentView = visual
 
-        updateText(text)
+        self.panel = panel
+        applyState(original: original, translated: translated, loading: translated == nil)
         positionPanel(panel)
         panel.makeKeyAndOrderFront(nil)
-        self.panel = panel
     }
 
-    /// Обновляет текст и подгоняет высоту окна под содержимое (ширина фиксирована)
-    private func updateText(_ text: String) {
-        textView?.string = text
-        textView?.scrollRangeToVisible(NSRange(location: 0, length: 0))
+    /// Обновляет содержимое и подгоняет высоту окна без наложений (Auto Layout)
+    private func applyState(original: String, translated: String?, loading: Bool) {
+        let innerWidth = contentWidth - 24
+        originalTextView?.string = original
+        originalTextView?.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        let origMetrics = measuredHeight(text: original, font: NSFont.systemFont(ofSize: 12),
+                                         width: innerWidth, minHeight: 18, maxHeight: 120)
+        origHeightConstraint?.constant = origMetrics.height
+        originalScroll?.hasVerticalScroller = origMetrics.needsScroll
 
-        let textHeight = measuredHeight(text: text, width: contentWidth - 24)
-        let footerHeight: CGFloat = 26
-        let topPad: CGFloat = 12
-        let gap: CGFloat = 6
-        let bottomPad: CGFloat = 8
-        let total = topPad + textHeight + gap + footerHeight + bottomPad
+        let middleHeight: CGFloat
+        if loading {
+            loadingRow?.isHidden = false
+            loadingSpinner?.startAnimation(nil)
+            translatedScroll?.isHidden = true
+            copyButton?.isEnabled = false
+            textView?.string = ""
+            middleHeight = 26
+        } else {
+            loadingSpinner?.stopAnimation(nil)
+            loadingRow?.isHidden = true
+            translatedScroll?.isHidden = false
+            let text = translated ?? ""
+            textView?.string = text
+            textView?.scrollRangeToVisible(NSRange(location: 0, length: 0))
+            copyButton?.isEnabled = !text.isEmpty
+            let transMetrics = measuredHeight(text: text, font: NSFont.systemFont(ofSize: 14),
+                                              width: innerWidth, minHeight: 22, maxHeight: 280)
+            transHeightConstraint?.constant = transMetrics.height
+            translatedScroll?.hasVerticalScroller = transMetrics.needsScroll
+            middleHeight = transMetrics.height
+        }
 
-        guard let visual = panel?.contentView as? NSVisualEffectView else { return }
-        visual.setFrameSize(NSSize(width: contentWidth, height: total))
-        if let scroll = visual.subviews.first(where: { $0 is NSScrollView }) as? NSScrollView {
-            scroll.frame = NSRect(x: 12, y: footerHeight + bottomPad,
-                                  width: contentWidth - 24, height: textHeight)
-        }
-        if let footer = visual.subviews.first(where: { $0 is NSStackView }) {
-            footer.frame = NSRect(x: 12, y: bottomPad, width: contentWidth - 24, height: footerHeight)
-        }
+        // top(12) + orig + gap(8) + sep(1) + gap(8) + middle + gap(8) + footer(26) + bottom(10)
+        let totalHeight = 12 + origMetrics.height + 8 + 1 + 8 + middleHeight + 8 + 26 + 10
         if let p = panel {
-            p.setContentSize(NSSize(width: contentWidth, height: total))
+            p.setContentSize(NSSize(width: contentWidth, height: totalHeight))
+            p.contentView?.layoutSubtreeIfNeeded()
             if anchorTopLeft != .zero {
                 p.setFrameTopLeftPoint(anchorTopLeft)
             }
@@ -295,8 +415,8 @@ final class TranslatePopupController: NSObject, NSWindowDelegate {
     }
 
     /// Высота текста при переносе по заданной ширине (обрезаем сверху и снизу лимитами)
-    private func measuredHeight(text: String, width: CGFloat) -> CGFloat {
-        let font = NSFont.systemFont(ofSize: 14)
+    private func measuredHeight(text: String, font: NSFont, width: CGFloat,
+                                minHeight: CGFloat, maxHeight: CGFloat) -> (height: CGFloat, needsScroll: Bool) {
         let storage = NSTextStorage(string: text, attributes: [.font: font, .foregroundColor: NSColor.labelColor])
         let manager = NSLayoutManager()
         storage.addLayoutManager(manager)
@@ -304,8 +424,8 @@ final class TranslatePopupController: NSObject, NSWindowDelegate {
         container.lineFragmentPadding = 0
         manager.addTextContainer(container)
         _ = manager.glyphRange(for: container)
-        let used = manager.usedRect(for: container).height
-        return min(max(used + 6, 44), 380)
+        let used = ceil(manager.usedRect(for: container).height) + 4
+        return (min(max(used, minHeight), maxHeight), used > maxHeight)
     }
 
     /// Ставит окно рядом с курсором, не вылезая за границы экрана
@@ -341,17 +461,15 @@ final class TranslatePopupController: NSObject, NSWindowDelegate {
         retranslateToken += 1
         let token = retranslateToken
         let target = Settings.translateTarget
-        textView?.string = "Translating…"
+        applyState(original: original, translated: nil, loading: true)
         Task { @MainActor in
             do {
                 let result = try await TranslateController.shared.translate(original, target: target,
                                                                             engine: Settings.translateEngine)
-                guard token == self.retranslateToken, self.panel != nil else { return }
-                self.updateText(result)
+                self.finishLoading(token: token, translated: result)
             } catch {
-                guard token == self.retranslateToken, self.panel != nil else { return }
                 // Текст оригинала на диске и в консоль не пишем — только диагностика
-                self.updateText("Could not translate: \(error.localizedDescription)")
+                self.failLoading(token: token, message: "Could not translate: \(error.localizedDescription)")
             }
         }
     }
@@ -365,6 +483,9 @@ final class TranslatePopupController: NSObject, NSWindowDelegate {
         panel?.delegate = nil
         panel?.orderOut(nil)
         panel = nil
+        let cb = onClose
+        onClose = nil
+        cb?()
     }
 
     private func installEscMonitor() {

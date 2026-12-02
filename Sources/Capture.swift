@@ -13,6 +13,12 @@ func cgRect(fromAppKitRect rect: CGRect) -> CGRect {
 
 // MARK: - Оверлей выделения
 
+enum CaptureMode: Equatable {
+    case copy
+    case keepLineBreaks
+    case translate
+}
+
 final class SnipWindow: NSWindow {
     override var canBecomeKey: Bool { true }
 
@@ -37,9 +43,11 @@ final class SnipOverlayView: NSView {
     private var currentPoint: NSPoint?
     private var didStart = false
     private var finished = false
+    var mode: CaptureMode = .copy { didSet { needsDisplay = true } }
 
-    /// Вызывается с прямоугольником в локальных координатах вью (nil — отмена).
-    var onFinished: ((CGRect?) -> Void)?
+    /// Вызывается с прямоугольником в локальных координатах вью (nil — отмена) и выбранным режимом.
+    var onFinished: ((CGRect?, CaptureMode) -> Void)?
+    var onModeChange: ((CaptureMode) -> Void)?
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -61,12 +69,28 @@ final class SnipOverlayView: NSView {
         let cp = currentPoint ?? sp
         let rect = CGRect(x: min(sp.x, cp.x), y: min(sp.y, cp.y),
                           width: abs(cp.x - sp.x), height: abs(cp.y - sp.y))
+        if event.modifierFlags.contains(.option), mode == .copy {
+            mode = .translate
+        }
         // Слишком маленькое выделение считаем отменой
         finish(rect.width >= 6 && rect.height >= 6 ? rect : nil)
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { finish(nil) } // Esc
+        switch event.keyCode {
+        case 53: // Esc
+            finish(nil)
+        case 17: // T — переключить режим перевода (независимо от раскладки)
+            let next: CaptureMode = (mode == .translate) ? .copy : .translate
+            mode = next
+            onModeChange?(next)
+        case 37: // L — переключить сохранение переносов строк
+            let next: CaptureMode = (mode == .keepLineBreaks) ? .copy : .keepLineBreaks
+            mode = next
+            onModeChange?(next)
+        default:
+            break
+        }
     }
 
     private func selectionRect() -> CGRect? {
@@ -78,7 +102,7 @@ final class SnipOverlayView: NSView {
     private func finish(_ rect: CGRect?) {
         guard !finished else { return }
         finished = true
-        onFinished?(rect)
+        onFinished?(rect, mode)
         window?.orderOut(nil)
     }
 
@@ -110,8 +134,14 @@ final class SnipOverlayView: NSView {
             cg.strokePath()
             cg.setLineDash(phase: 0, lengths: [])
 
-            // Подпись с размером области
-            let label = "\(Int(rect.width)) × \(Int(rect.height))"
+            // Подпись с размером области и режимом (если не обычный copy)
+            let suffix: String
+            switch mode {
+            case .copy: suffix = ""
+            case .keepLineBreaks: suffix = "  •  Lines"
+            case .translate: suffix = "  •  Translate"
+            }
+            let label = "\(Int(rect.width)) × \(Int(rect.height))\(suffix)"
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium),
                 .foregroundColor: NSColor.white,
@@ -125,13 +155,34 @@ final class SnipOverlayView: NSView {
             str.draw(at: origin, withAttributes: attrs)
         } else {
             // Подсказка, пока выделение не начато
+            let hint: String
+            let pillColor: NSColor?
+            switch mode {
+            case .copy:
+                hint = "Drag to select text  •  T: Translate  •  L: Keep lines  •  Esc: Cancel"
+                pillColor = nil
+            case .translate:
+                hint = "Mode: Translate (T to toggle)  •  Drag to select  •  Esc: Cancel"
+                pillColor = NSColor.systemBlue.withAlphaComponent(0.85)
+            case .keepLineBreaks:
+                hint = "Mode: Keep line breaks (L to toggle)  •  Drag to select  •  Esc: Cancel"
+                pillColor = NSColor.systemTeal.withAlphaComponent(0.85)
+            }
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 15, weight: .medium),
+                .font: NSFont.systemFont(ofSize: 14, weight: .medium),
                 .foregroundColor: NSColor.white,
             ]
-            let str = "Drag to select text  •  Esc to cancel" as NSString
+            let str = hint as NSString
             let size = str.size(withAttributes: attrs)
-            str.draw(at: NSPoint(x: bounds.midX - size.width / 2, y: bounds.maxY - 46), withAttributes: attrs)
+            let origin = NSPoint(x: bounds.midX - size.width / 2, y: bounds.maxY - 46)
+            if let pillColor {
+                let bgRect = CGRect(origin: origin, size: size).insetBy(dx: -12, dy: -5)
+                let bgPath = CGPath(roundedRect: bgRect, cornerWidth: 8, cornerHeight: 8, transform: nil)
+                cg.setFillColor(pillColor.cgColor)
+                cg.addPath(bgPath)
+                cg.fillPath()
+            }
+            str.draw(at: origin, withAttributes: attrs)
         }
     }
 }
@@ -143,34 +194,46 @@ final class SelectionCoordinator {
     static let shared = SelectionCoordinator()
 
     private var windows: [NSWindow] = []
-    private var continuation: CheckedContinuation<CGRect?, Never>?
+    private var continuation: CheckedContinuation<(rect: CGRect, mode: CaptureMode)?, Never>?
     private var resumed = false
 
     /// Показывает оверлеи на всех экранах и ждёт результат.
-    /// Возвращает прямоугольник в CG-координатах (origin — левый верхний угол основного экрана) или nil при отмене.
-    func select() async -> CGRect? {
+    /// Возвращает прямоугольник в CG-координатах (origin — левый верхний угол основного экрана) и выбранный режим, или nil при отмене.
+    func select(initialMode: CaptureMode = .copy) async -> (rect: CGRect, mode: CaptureMode)? {
         guard windows.isEmpty else { return nil }
 
         for screen in NSScreen.screens {
             let view = SnipOverlayView()
+            view.mode = initialMode
+            view.onModeChange = { [weak self] newMode in
+                guard let self else { return }
+                for w in self.windows {
+                    (w.contentView as? SnipOverlayView)?.mode = newMode
+                }
+            }
             let window = SnipWindow(screen: screen, view: view)
-            view.onFinished = { [weak self, weak view, weak window] localRect in
+            view.onFinished = { [weak self, weak view, weak window] localRect, chosenMode in
                 guard let self, !self.resumed else { return }
-                var globalRect: CGRect?
+                var result: (rect: CGRect, mode: CaptureMode)?
                 if let localRect, let view, let window {
                     let baseRect = view.convert(localRect, to: nil)
                     let appKitRect = window.convertToScreen(baseRect)
-                    globalRect = cgRect(fromAppKitRect: appKitRect)
+                    result = (cgRect(fromAppKitRect: appKitRect), chosenMode)
                 }
-                self.complete(with: globalRect)
+                self.complete(with: result)
             }
             windows.append(window)
         }
 
         NSApp.activate(ignoringOtherApps: true)
-        for window in windows { window.makeKeyAndOrderFront(nil) }
-        if let first = windows.first {
-            first.makeFirstResponder(first.contentView)
+        let mouse = NSEvent.mouseLocation
+        let keyWindow = windows.first { NSMouseInRect(mouse, $0.frame, false) } ?? windows.first
+        for window in windows where window !== keyWindow {
+            window.orderFront(nil)
+        }
+        if let keyWindow {
+            keyWindow.makeKeyAndOrderFront(nil)
+            keyWindow.makeFirstResponder(keyWindow.contentView)
         }
 
         return await withCheckedContinuation { cont in
@@ -179,14 +242,14 @@ final class SelectionCoordinator {
         }
     }
 
-    private func complete(with rect: CGRect?) {
+    private func complete(with result: (rect: CGRect, mode: CaptureMode)?) {
         guard !resumed else { return }
         resumed = true
         let cont = continuation
         continuation = nil
         for window in windows { window.orderOut(nil) }
         windows.removeAll()
-        cont?.resume(returning: rect)
+        cont?.resume(returning: result)
     }
 }
 
@@ -908,6 +971,15 @@ final class TextCaptureController {
     private var previousApp: NSRunningApplication?
 
     func captureText(preserveLineBreaks: Bool) {
+        startCapture(initialMode: preserveLineBreaks ? .keepLineBreaks : .copy)
+    }
+
+    /// Хоткей перевода: выделить область → OCR → перевод → окно у курсора
+    func captureAndTranslate() {
+        startCapture(initialMode: .translate)
+    }
+
+    private func startCapture(initialMode: CaptureMode) {
         NSLog("Tomass: preflightScreenCapture=\(CGPreflightScreenCaptureAccess())")
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()
@@ -916,41 +988,25 @@ final class TextCaptureController {
         }
         previousApp = NSWorkspace.shared.frontmostApplication
         // Прерываем прогрев OCR (если идёт): реальный захват должен пойти первым,
-        // а не ждать в очереди Vision за «разогрелочной» распознаванием
+        // а не ждать в очереди Vision за «разогрелочным» распознаванием
         Warmup.interrupt()
         Task { @MainActor in
-            let rect = await SelectionCoordinator.shared.select()
-            guard let rect else {
+            guard let selection = await SelectionCoordinator.shared.select(initialMode: initialMode) else {
                 self.restoreFocus()
                 return
             }
-            await self.process(rect: rect, preserveLineBreaks: preserveLineBreaks)
-        }
-    }
-
-    /// Хоткей перевода: выделить область → OCR → перевод → окно у курсора
-    func captureAndTranslate() {
-        NSLog("Tomass: preflightScreenCapture=\(CGPreflightScreenCaptureAccess())")
-        guard CGPreflightScreenCaptureAccess() else {
-            CGRequestScreenCaptureAccess()
-            Hud.shared.show("Grant Screen Recording permission and restart the app", success: false)
-            return
-        }
-        previousApp = NSWorkspace.shared.frontmostApplication
-        Warmup.interrupt()
-        Task { @MainActor in
-            let rect = await SelectionCoordinator.shared.select()
-            guard let rect else {
-                self.restoreFocus()
-                return
-            }
-            await self.process(rect: rect, translate: true)
+            await self.process(rect: selection.rect,
+                               translate: selection.mode == .translate,
+                               preserveLineBreaks: selection.mode == .keepLineBreaks)
         }
     }
 
     private func process(rect: CGRect, translate: Bool = false, preserveLineBreaks: Bool = false) async {
+        var keepsFocusInPopup = false
         defer {
-            restoreFocus()
+            if !keepsFocusInPopup {
+                restoreFocus()
+            }
             // Захват, прервавший прогрев, сам скомпилировал модель основного
             // пути — добиваем оставшиеся языки, раз пользователь уже занят результатом
             Warmup.start()
@@ -980,11 +1036,22 @@ final class TextCaptureController {
                 return
             }
             if translate {
-                // Переводим выбранным движком и показываем окно у курсора.
+                // Мгновенно показываем окно с оригиналом и спиннером, затем подставляем перевод.
                 // Буфер обмена не трогаем — там остаётся то, что было.
-                let translated = try await TranslateController.shared.translate(text)
-                dbg("translatedLength=\(translated.count) chars")
-                TranslatePopupController.shared.show(original: text, translated: translated)
+                keepsFocusInPopup = true
+                let token = TranslatePopupController.shared.showLoading(original: text) { [weak self] in
+                    self?.restoreFocus()
+                }
+                do {
+                    let translated = try await TranslateController.shared.translate(text)
+                    dbg("translatedLength=\(translated.count) chars")
+                    TranslatePopupController.shared.finishLoading(token: token, translated: translated)
+                } catch {
+                    TranslatePopupController.shared.failLoading(
+                        token: token,
+                        message: "Could not translate: \(error.localizedDescription)"
+                    )
+                }
                 return
             }
             let pasteboard = NSPasteboard.general

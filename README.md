@@ -10,7 +10,7 @@
     <img src="https://img.shields.io/badge/macOS-14.0%2B-000000?style=flat-square&logo=apple" alt="macOS 14.0+" />
     <img src="https://img.shields.io/badge/Swift-Native%20AppKit-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift" />
     <img src="https://img.shields.io/badge/Vision-OCR-0A84FF?style=flat-square" alt="Vision OCR" />
-    <img src="https://img.shields.io/badge/Version-3.8.0-2EA043?style=flat-square" alt="Version 3.8.0" />
+    <img src="https://img.shields.io/badge/Version-3.9.0-2EA043?style=flat-square" alt="Version 3.9.0" />
   </p>
 
   <p>
@@ -29,9 +29,10 @@
 ### Что умеет
 - **Копирование текста с экрана (`⇧⌘2`):** выделяете область — все строки аккуратно склеиваются пробелами и сразу попадают в буфер обмена.
 - **Копирование с сохранением переносов (`⇧⌥S`):** сохраняет структуру абзацев, таблиц и списков.
-- **Мгновенный перевод (`⇧⌥T`):** распознаёт текст и показывает перевод в плавающем окне рядом с курсором (буфер обмена не перезаписывается).
+- **Мгновенный перевод (`⇧⌥T` или `T` в режиме выделения):** распознаёт текст и сразу открывает плавающее окно рядом с курсором (с индикатором загрузки во время перевода, отображением оригинала и результата; буфер обмена не перезаписывается).
   - Поддержка **Apple Translation** (офлайн, встроен в macOS 26+) и **Google Translate** (онлайн, работает с macOS 14+).
   - Смена целевого языка «на лету» прямо в окне перевода и кнопка **Copy**.
+- **Переключение режима на лету:** во время выделения области можно нажать `T` (перевод), `L` (сохранить переносы) или отпустить мышь с зажатым `⌥` (`Option`) для перевода — удобно, если отдельный хоткей конфликтует с браузером.
 - **Настраиваемые горячие клавиши:** все три комбинации можно переназначить в **Settings**; дубликаты запрещены.
 - **Работает в фоне:** живёт в строке меню (<img src="kitten_menubar.png" alt="Menubar icon" height="16" />), поддерживает автозапуск при входе в систему (`Launch at Login`).
 
@@ -51,7 +52,7 @@
 ### Установка
 
 #### Вариант 1: из готового `.dmg` (рекомендуется)
-1. Скачайте `Tomass-3.8.dmg` со страницы [**Releases**](../../releases).
+1. Скачайте `Tomass-3.9.dmg` со страницы [**Releases**](../../releases).
 2. Откройте `.dmg` и перетащите `Tomass.app` в папку **Applications** (`/Applications`).
 3. Запустите **Tomass** — в строке меню появится иконка кота.
 4. Выдайте разрешение **Запись экрана** (*System Settings → Privacy & Security → Screen Recording*) — приложение само определит выдачу и уведомит о готовности.
@@ -61,8 +62,8 @@
 ```bash
 git clone https://github.com/alexratbor/Tomass.git
 cd Tomass
-./build.sh 3.8        # соберёт Versions/Tomass-3.8.app
-./dmg.sh 3.8          # (опционально) соберёт Versions/Tomass-3.8.dmg
+./build.sh 3.9        # соберёт Versions/Tomass-3.9.app
+./dmg.sh 3.9          # (опционально) соберёт Versions/Tomass-3.9.dmg
 ```
 
 ### Горячие клавиши (по умолчанию)
@@ -71,6 +72,8 @@ cd Tomass
 | `⇧⌘2` | Распознать текст → скопировать одной строкой |
 | `⇧⌥S` | Распознать текст → скопировать с переносами строк |
 | `⇧⌥T` | Распознать текст → перевести в окне у курсора |
+| `T` / `L` (при выделении) | Переключить режим: Перевод / Сохранение переносов |
+| `⌥` + отпустить мышь | Перевести выделенную область |
 | `Esc` | Отменить выделение / закрыть окно перевода |
 
 ---
@@ -83,9 +86,10 @@ cd Tomass
 ### Features
 - **Capture & Copy (`⇧⌘2`):** select any region — lines are cleanly joined with spaces and copied to the clipboard.
 - **Keep Line Breaks (`⇧⌥S`):** preserves paragraphs, lists, and multi-line formatting.
-- **Capture & Translate (`⇧⌥T`):** performs OCR and opens a floating translation popup near the cursor without touching your clipboard.
+- **Capture & Translate (`⇧⌥T` or `T` while selecting):** performs OCR and immediately opens a floating translation popup near the cursor (showing the original text, a loading spinner while translating, and the result without touching your clipboard).
   - Supports **Apple Translation** (offline, macOS 26+) and **Google Translate** (online, macOS 14+).
   - Switch target languages on the fly and copy results with the **Copy** button.
+- **In-Overlay Mode Switching:** while dragging a selection, press `T` (Translate), `L` (Keep Line Breaks), or hold `⌥` (`Option`) on mouse release to translate — handy when a global shortcut conflicts with your browser.
 - **Customizable Shortcuts:** rebind all three hotkeys in **Settings** with built-in duplicate prevention.
 - **Menubar-only (`LSUIElement`):** unobtrusive cat icon in the menu bar with optional **Launch at Login**.
 
@@ -104,7 +108,7 @@ cd Tomass
 ### Installation
 
 #### Option 1: Prebuilt `.dmg` (Recommended)
-1. Download `Tomass-3.8.dmg` from [**Releases**](../../releases).
+1. Download `Tomass-3.9.dmg` from [**Releases**](../../releases).
 2. Open the `.dmg` and drag `Tomass.app` into **Applications** (`/Applications`).
 3. Launch **Tomass** from Applications.
 4. Grant **Screen Recording** permission (*System Settings → Privacy & Security → Screen Recording*) — Tomass detects it automatically.
@@ -114,8 +118,8 @@ Requires Xcode / Command Line Tools (macOS 14+):
 ```bash
 git clone https://github.com/alexratbor/Tomass.git
 cd Tomass
-./build.sh 3.8        # builds Versions/Tomass-3.8.app
-./dmg.sh 3.8          # (optional) packages Versions/Tomass-3.8.dmg
+./build.sh 3.9        # builds Versions/Tomass-3.9.app
+./dmg.sh 3.9          # (optional) packages Versions/Tomass-3.9.dmg
 ```
 
 ### Default Hotkeys
@@ -124,4 +128,6 @@ cd Tomass
 | `⇧⌘2` | Capture text → copy as a single line |
 | `⇧⌥S` | Capture text → copy keeping line breaks |
 | `⇧⌥T` | Capture text → translate near cursor |
+| `T` / `L` (while selecting) | Toggle mode: Translate / Keep Line Breaks |
+| `⌥` + mouse release | Translate selected area |
 | `Esc` | Cancel selection / close translation popup |
